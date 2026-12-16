@@ -1,0 +1,33 @@
+<!-- One port for every client, 9440, the native protocol in TLS, which
+     compose.yaml binds read-only into config.d. The ports that speak without
+     TLS are removed, since an empty one stops the server from starting.
+     make-certs.sh makes tls.pem, the server's key and certificate and its
+     CA's, and the server loads a new one within a second, with no restart.
+     clickhouseconfig_test.go holds this file to these settings. -->
+<clickhouse>
+    <tcp_port remove="1"/>
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <interserver_http_port remove="1"/>
+    <protocols>
+        <!-- Only the layer under the TLS one: it has no port of its own. -->
+        <native>
+            <type>tcp</type>
+        </native>
+        <native_tls>
+            <type>tls</type>
+            <impl>native</impl>
+            <host>0.0.0.0</host>
+            <port>9440</port>
+        </native_tls>
+    </protocols>
+    <openSSL>
+        <server>
+            <certificateFile>/run/secrets/tls.pem</certificateFile>
+            <privateKeyFile>/run/secrets/tls.pem</privateKeyFile>
+            <!-- Leaves TLS 1.2 and later. A name it doesn't know is ignored
+                 without a message. -->
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+        </server>
+    </openSSL>
+</clickhouse>

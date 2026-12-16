@@ -1,0 +1,499 @@
+{
+  "uid": "telemetry-clickhouse-scorecard",
+  "title": "Demo scorecard (ClickHouse prototype)",
+  "description": "The demo app's scorecard by app version and UTC day, production events only. The views in prototypes/clickhouse/initdb/sql/03-scorecard.sql define each metric.",
+  "tags": ["prototype", "clickhouse", "demo"],
+  "editable": false,
+  "graphTooltip": 1,
+  "timezone": "utc",
+  "time": {
+    "from": "now-6d/d",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "schemaVersion": 41,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "style",
+        "label": "Style",
+        "type": "custom",
+        "query": "Lines : lines,Bars : bars,Points : points",
+        "current": {"text": "Lines", "value": "lines"},
+        "options": [
+          {"text": "Lines", "value": "lines", "selected": true},
+          {"text": "Bars", "value": "bars", "selected": false},
+          {"text": "Points", "value": "points", "selected": false}
+        ],
+        "multi": false,
+        "includeAll": false,
+        "allowCustomValue": false,
+        "hide": 0,
+        "skipUrlSync": false
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "The generator's simulated week",
+      "tooltip": "2026-11-01 to 2026-11-07, which the generator sends with -days 7",
+      "icon": "external link",
+      "url": "/d/telemetry-clickhouse-scorecard?from=1793491200000&to=1794096000000",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Rows stored a minute",
+      "tooltip": "On the pipeline dashboard, which works with the clickhouse profile alone",
+      "icon": "external link",
+      "url": "/d/telemetry-kafka-pipeline",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": false
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Completed tasks",
+      "description": "Completed tasks a day, each event weighted by 1 / sample_rate.",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "short",
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, completed\nFROM telemetry.scorecard_tasks\nWHERE app = 'demo' AND env = 'prod' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Missed tasks, share of tasks due",
+      "description": "missed / (completed + missed): task_missed against task_completed plus task_missed.",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "percentunit",
+          "decimals": 1,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, missed_rate\nFROM telemetry.scorecard_tasks\nWHERE app = 'demo' AND env = 'prod' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Alerts per 1,000 completed tasks",
+      "description": "1,000 x alert_raised / task_completed.",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "short",
+          "decimals": 1,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, alerts_per_1000_tasks\nFROM telemetry.scorecard_alerts\nWHERE app = 'demo' AND env = 'prod' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Dismissed alerts, share of alerts",
+      "description": "alert_dismissed / alert_raised.",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "percentunit",
+          "decimals": 1,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, dismissed_rate\nFROM telemetry.scorecard_alerts\nWHERE app = 'demo' AND env = 'prod' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Crash-free tasks, platform records",
+      "description": "1 - crashes / completed tasks, counting crash_reported events of kind crash from the platform's records. A stand-in for crash-free users or sessions, which need an id the apps don't send at launch.",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "percentunit",
+          "decimals": 2,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, crash_free_rate\nFROM telemetry.scorecard_stability\nWHERE app = 'demo' AND env = 'prod' AND source = 'platform' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Crash-free tasks, watchdog records",
+      "description": "1 - crashes / completed tasks, counting crash_reported events of kind crash from the app's own watchdog, never summed with the platform's. A stand-in for crash-free users or sessions, which need an id the apps don't send at launch.",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "percentunit",
+          "decimals": 2,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, crash_free_rate\nFROM telemetry.scorecard_stability\nWHERE app = 'demo' AND env = 'prod' AND source = 'watchdog' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Hangs per 1,000 completed tasks, platform records",
+      "description": "1,000 x hangs / completed tasks, counting crash_reported events of kind hang from the platform's records. A stand-in for a hang rate per user or session.",
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "short",
+          "decimals": 2,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, hangs_per_1000_tasks\nFROM telemetry.scorecard_stability\nWHERE app = 'demo' AND env = 'prod' AND source = 'platform' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Hangs per 1,000 completed tasks, watchdog records",
+      "description": "1,000 x hangs / completed tasks, counting crash_reported events of kind hang from the app's own watchdog, never summed with the platform's. A stand-in for a hang rate per user or session.",
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+      "transformations": [
+        {"id": "renameByRegex", "options": {"regex": "(.*)", "renamePattern": "$1 ${style:percentencode}"}}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.app_version}",
+          "unit": "short",
+          "decimals": 2,
+          "custom": {"drawStyle": "line", "showPoints": "always", "spanNulls": false}
+        },
+        "overrides": [
+          {
+            "matcher": {"id": "byRegexp", "options": ".* bars$"},
+            "properties": [
+              {"id": "custom.drawStyle", "value": "bars"},
+              {"id": "custom.fillOpacity", "value": 30},
+              {"id": "custom.axisSoftMin", "value": 0},
+              {"id": "custom.barAlignment", "value": 1},
+              {"id": "custom.barWidthFactor", "value": 0.5}
+            ]
+          },
+          {
+            "matcher": {"id": "byRegexp", "options": ".* points$"},
+            "properties": [{"id": "custom.drawStyle", "value": "points"}]
+          },
+          {
+            "matcher": {"id": "byType", "options": "number"},
+            "properties": [{"id": "displayName", "value": "${__field.labels.app_version}"}]
+          }
+        ]
+      },
+      "options": {
+        "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true},
+        "tooltip": {"mode": "multi", "sort": "none"}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"},
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT day AS time, app_version, hangs_per_1000_tasks\nFROM telemetry.scorecard_stability\nWHERE app = 'demo' AND env = 'prod' AND source = 'watchdog' AND day >= $__fromTime_ms AND day < $__toTime_ms\nORDER BY time, app_version"
+        }
+      ]
+    }
+  ]
+}

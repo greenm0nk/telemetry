@@ -1,0 +1,4 @@
+# Provisions no app plugins. Grafana logs an error at start when the
+# provisioning folder compose.yaml mounts has no plugins/ folder, and it reads
+# only .yaml and .yml files here, so this keeps the folder, and Grafana quiet.
+apiVersion: 1

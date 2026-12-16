@@ -1,0 +1,16 @@
+# One provider for every prototype's dashboards, in prototypes/grafana/dashboards,
+# which compose.yaml mounts at /etc/grafana/dashboards: each prototype's folder
+# there, such as postgres/ or clickhouse/, becomes a Grafana folder of the same
+# name.
+apiVersion: 1
+
+providers:
+  - name: prototypes
+    type: file
+    # The files are the source: a dashboard can't be deleted or saved from the
+    # UI, only changed in the repository.
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: true

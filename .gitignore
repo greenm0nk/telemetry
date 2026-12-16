@@ -1,0 +1,29 @@
+# Go build output
+*.exe
+*.test
+*.out
+/bin/
+
+# Local secrets, such as the services' passwords, and every copy of them:
+# editors' backups and swap files, and file managers' copies such as
+# ".env - Copy".
+.env*
+\#.env#
+# A token file saved in the repository by mistake: the README keeps them
+# outside it.
+*.token
+
+# The ops metrics' own configs: Grafana Cloud's, copied from
+# ops-metrics.example.json, and an optional copy of
+# prometheus/ops-metrics.json, to change for the local Prometheus.
+/prototypes/ops-metrics.json
+/prototypes/ops-metrics-local.json
+
+# Scratch folders, any whose name holds -tmp-
+*-tmp-*/
+
+# The prototypes' hour files, written by the ingest service
+/prototypes/data/
+
+# Python's bytecode caches, which hold absolute local paths.
+__pycache__/

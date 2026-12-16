@@ -1,0 +1,11 @@
+# The local Prometheus's config, which compose.yaml mounts read-only in place
+# of the image's own. It scrapes nothing: the ingest service pushes its ops
+# metrics to the OTLP receiver, which compose.yaml's command turns on. The
+# receiver's defaults store them as Grafana Cloud does, so the ops dashboards
+# read either store unchanged: service.name, after service.namespace and a /
+# when that's set, becomes the job label, and names get Prometheus's
+# underscores and unit suffixes, such as http_server_request_duration_seconds
+# (https://prometheus.io/docs/guides/opentelemetry/), which it keeps as a
+# native histogram, needing no setting, when the service sends it
+# exponential.
+scrape_configs: []

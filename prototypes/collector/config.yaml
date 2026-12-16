@@ -1,0 +1,90 @@
+# The Collector example's config (prototypes/README.md, "The Collector
+# example"), which compose.yaml binds read-only over the image's own, at
+# /etc/otelcol-contrib/config.yaml. One pipeline, of metrics alone: the
+# ingest service's ops metrics in over OTLP/HTTP; exponential histograms
+# converted to explicit ones; out to ClickHouse in batches, with a line in the
+# Collector's log for each export. Each key is the contrib distribution's at
+# v0.166.0, as its docs and source name it. collectorconfig_test.go holds the
+# file to these components and settings, and to plain block YAML, so it can
+# read it.
+
+receivers:
+  otlp:
+    protocols:
+      # HTTP alone, as the service exports, so gRPC isn't listened on. On
+      # every address inside the container, since Docker's port forwarding
+      # reaches it on the container's own; compose.yaml publishes it on
+      # 127.0.0.1 alone.
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # First in the pipeline, as the Collector's docs ask, so near the limit it
+  # refuses new data before any other component holds it, rather than let
+  # the Collector run out of memory. compose.yaml sets the container no memory
+  # limit, so the limit is in MiB, not a share of one.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+  # Converts each of the service's two histograms, when it sends them as
+  # exponential ones, to explicit buckets with the bounds it uses for them
+  # otherwise, so they land in otel_metrics_histogram, which the dashboard
+  # reads, rather than otel_metrics_exponential_histogram, which it doesn't.
+  # An explicit histogram passes unchanged. "upper" puts each exponential
+  # bucket's count whole in the explicit bucket its upper bound falls in: the
+  # same buckets for the same data, and no request moved to a faster bucket
+  # than its own, at the cost of up to one exponential bucket's width. The
+  # transform processor is beta, and its docs say of the conversion: "This
+  # conversion is not defined by the OpenTelemetry Specification and may lose
+  # precision" (README.md, "The Collector example"). A statement that fails is
+  # logged and skipped, its data point sent on as it came.
+  transform:
+    error_mode: ignore
+    metric_statements:
+      - 'convert_exponential_histogram_to_histogram("upper", [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]) where metric.name == "http.server.request.duration"'
+      - 'convert_exponential_histogram_to_histogram("upper", [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0]) where metric.name == "db.client.operation.duration"'
+
+exporters:
+  # Alpha for metrics at v0.166.0. It writes into the tables
+  # clickhouse/initdb/sql/04-otel.sql makes, by their default names, as
+  # otel_writer, which may only insert: with create_schema false it sends
+  # nothing but INSERTs, and opens no connection until the first. Its password
+  # is a copy of otel_writer's, read from the Collector's own folder of the
+  # secrets volume as the Collector starts, and so is the certificate of the
+  # CA that signed ClickHouse's, the only one it trusts. It connects in TLS,
+  # and sends nothing until ClickHouse's certificate has passed its check.
+  clickhouse:
+    endpoint: tcp://clickhouse:9440?secure=true
+    tls:
+      ca_file: /run/secrets/clickhouse-ca.crt
+    database: otel
+    username: otel_writer
+    password: ${file:/run/secrets/clickhouse}
+    create_schema: false
+    # Batches in the exporter's queue, as its docs recommend over the batch
+    # processor: a batch goes in once it holds 8,192 data points, its default,
+    # or 5 s after its first, so each export of the service's, of a few dozen
+    # points, is one batch: an INSERT into each table it has points for. The
+    # queue is in memory: what it holds when the Collector stops is lost, and
+    # when it's full new data is dropped. A failed INSERT is retried for up to
+    # 5 minutes, the default.
+    sending_queue:
+      batch:
+        flush_timeout: 5s
+  # A line in the Collector's log for each export it receives, with its counts
+  # only.
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    metrics:
+      receivers:
+        - otlp
+      processors:
+        - memory_limiter
+        - transform
+      exporters:
+        - clickhouse
+        - debug

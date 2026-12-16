@@ -1,0 +1,695 @@
+# Third-party services for the telemetry prototypes. The ingest service and the
+# event generator are Go programs that run on the host (see README.md), so
+# nothing here is built.
+#
+# Every command runs from the repository's root, as
+# `docker compose --project-directory . -f prototypes/compose.yaml ...`, so
+# each relative path here starts at the root, and the Compose project, which
+# this file doesn't name, is named after the checkout's folder: each
+# checkout, a worktree included, has its own stacks and its own secrets
+# volume, with no setting, as long as its folder's name is its own. Two
+# checkouts whose folders' names Compose normalizes to one, lower-cased, with
+# only letters, digits, - and _ kept and any - or _ they start with dropped,
+# share one project, its containers and its secrets volume. A command without
+# --project-directory falls back to the project prototypes: up and run stop
+# there, since its secrets volume doesn't exist, but down, ps and logs act on
+# that empty project and change nothing here.
+#
+# Each prototype adds its services here under its own profile, so
+# `docker compose --project-directory . -f prototypes/compose.yaml
+# --profile <name> up` starts only that prototype's services. Every service:
+# - lists in `profiles:` each prototype that uses it, so it starts only with
+#   those prototypes' profiles;
+# - names its image by tag and digest, `image: <name>:<tag>@sha256:<digest>`,
+#   and the image is scanned before its first pull;
+# - never pulls (`pull_policy: never`), so its image is pulled by hand, by
+#   digest, as README.md shows, and nothing is fetched behind the scan;
+# - publishes its ports on 127.0.0.1 only, `"127.0.0.1:<host>:<container>"`,
+#   never on all interfaces; postgres's is in the long form, which keeps that
+#   address apart from the host port a variable sets;
+# - caps what Docker keeps of its output, its stdout and stderr, with
+#   `logging:`, the json-file driver with max-size 10m and max-file 3. Docker
+#   keeps that log on the host's disk, and without a cap it grows for as long
+#   as the container lives: Postgres's holds each failed statement's text, and
+#   whatever a session's RAISE LOG or debug_print_* settings make it write.
+#   ClickHouse's server writes its own log to files inside its container,
+#   which this doesn't cap; they go when the container is removed (`down`).
+#
+# Grafana is shared: one service, whose `profiles:` lists every prototype's
+# profile, so each profile starts it. Reach it as http://localhost:3000 only,
+# its health check aside: it answers 127.0.0.1 or the service's name with a
+# 301 to localhost, which turns a POST into a GET.
+#
+# The local passwords, and Grafana's secret_key, are made inside Docker, by
+# the secrets service, into the external secrets volume: no host file holds
+# one. Each service mounts only its own folder of the volume, read-only, at
+# /run/secrets, and reads its files through its image's *_FILE settings,
+# Grafana's $__file{} or, for kafka and kafka-setup, the script its
+# entrypoint runs, so no password is in a container's environment as
+# docker inspect and docker exec see it, nor in Compose's config. Grafana
+# reads its admin password and secret_key itself, through $__file{} in its
+# settings, so its environment holds only their paths, and the values are in
+# its server process's memory. A start that skips the secrets service, as
+# docker start does, runs neither ClickHouse nor Grafana with an empty or
+# default admin password: ClickHouse checks its admin's file on every start,
+# Grafana stops on a missing admin or secret-key file, and Postgres's
+# entrypoint stops on a missing file by itself. Programs on the host fetch
+# theirs through docker exec (secrets/). The Grafana Cloud datasource's
+# token, query URL and user are set into Grafana's folder by hand (README.md,
+# "Ops metrics"), and are never in a variable. Compose reads no variable but
+# TELEMETRY_PG_PORT, postgres's host port, and COMPOSE_PROJECT_NAME, the
+# project's name: the checkout's folder's, unless the shell or a .env at the
+# repository's root sets COMPOSE_PROJECT_NAME. The programs on the host read
+# the shell's but not a .env's, so keep no .env there.
+#
+# Every connection to ClickHouse is in TLS, the host's included, and each
+# client checks ClickHouse's certificate against a local CA before it sends
+# its password. The certs service makes both inside Docker, in the same
+# volume, and keeps the CA's key in a folder no other service but secrets
+# mounts.
+
+services:
+  # Makes each local password, and Grafana's secret_key, that the secrets
+  # volume lacks, on every up, keeping those it holds, then exits; the other
+  # services wait for it. secrets/make-secrets.sh says what it makes. Only it
+  # and certs mount the whole volume, and writable, so each runs with no
+  # network, and as root, since a new volume's folder is root's.
+  secrets:
+    profiles: [postgres, clickhouse, prometheus, collector, kafka]
+    # Grafana's, which every profile pulls already, for its shell.
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    pull_policy: never
+    user: "0"
+    network_mode: none
+    entrypoint: ["/bin/sh", "/make-secrets.sh"]
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/secrets
+      - type: bind
+        source: ./prototypes/secrets/make-secrets.sh
+        target: /make-secrets.sh
+        read_only: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Makes ClickHouse's certificate, and the CA that signs it, on every up, if
+  # the secrets volume lacks them or the certificate has 30 days or less left,
+  # then exits; ClickHouse and its clients wait for it. secrets/make-certs.sh
+  # says what it makes. It runs as the secrets service does, and for the same
+  # reasons.
+  certs:
+    profiles: [clickhouse, collector, kafka]
+    # ClickHouse's, which these profiles pull already, for its openssl.
+    image: clickhouse/clickhouse-server:26.8.37.168@sha256:a56702852d7c8055a021a42a3a60f49daa49e9204a949ea033e51bb327948648
+    pull_policy: never
+    user: "0"
+    network_mode: none
+    entrypoint: ["/bin/sh", "/make-certs.sh"]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    volumes:
+      - type: volume
+        source: secrets
+        target: /run/secrets
+      - type: bind
+        source: ./prototypes/secrets/make-certs.sh
+        target: /make-certs.sh
+        read_only: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The Postgres prototype's store: the staging table and the scorecard views.
+  # The SQL in postgres/initdb runs once, when the volume is empty.
+  postgres:
+    profiles: [postgres]
+    image: postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    pull_policy: never
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: telemetry
+      POSTGRES_PASSWORD_FILE: /run/secrets/superuser
+    ports:
+      # TELEMETRY_PG_PORT moves the host port alone, for a machine where 5432 is
+      # taken.
+      - host_ip: 127.0.0.1
+        published: ${TELEMETRY_PG_PORT:-5432}
+        target: 5432
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./prototypes/postgres/initdb:/docker-entrypoint-initdb.d:ro
+      # Its own folder of the secrets volume: the superuser's password, and the
+      # sink's and Grafana's roles', which initdb/01-roles.sql reads.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: postgres
+    healthcheck:
+      # Over TCP: while the init scripts run, the server listens on its socket
+      # only, so a socket check would pass too early.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=postgres", "--dbname=telemetry"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The ClickHouse prototype's store: the events table and the scorecard views.
+  # The Collector example's too, which writes into its otel database, and the
+  # kafka profile's, which reads the topic into the events table.
+  clickhouse:
+    profiles: [clickhouse, collector, kafka]
+    # 26.8 LTS. The digest is the multi-arch index's.
+    image: clickhouse/clickhouse-server:26.8.37.168@sha256:a56702852d7c8055a021a42a3a60f49daa49e9204a949ea033e51bb327948648
+    pull_policy: never
+    # The image's entrypoint, /entrypoint.sh, rewrites admin on every start,
+    # with an empty password when its file is missing or empty.
+    # clickhouse/require-admin.sh checks the file first, and runs the image's
+    # entrypoint only if it holds a password make-secrets.sh makes, so
+    # ClickHouse stops instead, on every start, those that skip the secrets
+    # service included, as Postgres's entrypoint does on its own. The image has
+    # no command, so its entrypoint starts the server, as it does unchecked.
+    entrypoint: ["/bin/sh", "/require-admin.sh", "/entrypoint.sh"]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      certs:
+        condition: service_completed_successfully
+    environment:
+      # The image replaces its passwordless default user with this one, which
+      # may create users, as initdb/02-users.sh does.
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD_FILE: /run/secrets/admin
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      # The native protocol in TLS, for the sink, and the one port anything
+      # outside the container reaches: Grafana, the Collector and kafka-setup
+      # use it too, inside the Compose network. There's no port without TLS.
+      - "127.0.0.1:9440:9440"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      # Run once, on the first start with an empty clickhouse-data volume.
+      - ./prototypes/clickhouse/initdb:/docker-entrypoint-initdb.d:ro
+      # The check the entrypoint above runs first, bound as the secrets
+      # service binds its script.
+      - type: bind
+        source: ./prototypes/clickhouse/require-admin.sh
+        target: /require-admin.sh
+        read_only: true
+      # The dead letter queue's table, which the kafka profile's Kafka table
+      # needs, and initdb/05-pipeline.sh makes on a new volume for the view
+      # the pipeline dashboard reads it through.
+      - type: bind
+        source: ./prototypes/clickhouse/config.d/dead-letter-queue.xml
+        target: /etc/clickhouse-server/config.d/dead-letter-queue.xml
+        read_only: true
+      # How often each Kafka consumer reports its statistics, without which
+      # the pipeline dashboard shows no lag.
+      - type: bind
+        source: ./prototypes/clickhouse/config.d/kafka-statistics.xml
+        target: /etc/clickhouse-server/config.d/kafka-statistics.xml
+        read_only: true
+      # What the server listens on: the loopback alone, in place of the image's
+      # own file, which says every address, then the one port in TLS that the
+      # rest of the network reaches.
+      - type: bind
+        source: ./prototypes/clickhouse/config.d/listen.xml
+        target: /etc/clickhouse-server/config.d/docker_related_config.xml
+        read_only: true
+      - type: bind
+        source: ./prototypes/clickhouse/config.d/tls.xml
+        target: /etc/clickhouse-server/config.d/tls.xml
+        read_only: true
+      # And how every clickhouse client in this container dials it, the init
+      # scripts' among them.
+      - type: bind
+        source: ./prototypes/clickhouse/client/tls.xml
+        target: /etc/clickhouse-client/config.d/tls.xml
+        read_only: true
+      # Its own folder of the secrets volume: the admin's password, and the
+      # ingest, grafana, otel_writer, otel_reader and kafka_setup users',
+      # which initdb/02-users.sh reads; the server's key and certificate; and
+      # its CA's certificate.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: clickhouse
+    # Healthy once the real server takes connections on its network address.
+    # While initdb/ runs on a new volume, the image's temporary server answers
+    # there too, before kafka-setup's user is made, and the container's first
+    # process is still the image's entrypoint, which the server then replaces.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "grep -q '^clickhouse' /proc/1/comm && exec 3<>/dev/tcp/clickhouse/9440"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+    # Under the kafka profile, its Kafka table dials kafka by its one-label
+    # name with the clickhouse user's SCRAM password. As for Grafana's, below,
+    # Docker's DNS then answers the name itself while Kafka isn't on the
+    # network, rather than ask the host's resolver.
+    dns_opt:
+      - ndots:1
+    dns_search: .
+    # As the image's documentation runs it.
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The kafka profile's broker (README.md, "The Kafka comparison profile"):
+  # one Kafka node, which cmd/kafka, on the host, produces to on
+  # 127.0.0.1:9092, and ClickHouse reads on kafka:19092, each with a SCRAM
+  # password, as ACLs allow.
+  kafka:
+    profiles: [kafka]
+    # The JVM image. The digest is the multi-arch index's.
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    pull_policy: never
+    # kafka/start-kafka.sh starts the broker from kafka/server.properties, in
+    # place of the image's own entrypoint and command, then makes the topic,
+    # the SCRAM users and the ACLs.
+    entrypoint: ["/bin/bash", "/start-kafka.sh"]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    environment:
+      # Measured: at most 180 MiB stayed in use after each garbage collection while the generator's weeks ran (README.md).
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+      - type: bind
+        source: ./prototypes/kafka/start-kafka.sh
+        target: /start-kafka.sh
+        read_only: true
+      - type: bind
+        source: ./prototypes/kafka/server.properties
+        target: /server.properties
+        read_only: true
+      - type: bind
+        source: ./prototypes/kafka/names.sh
+        target: /names.sh
+        read_only: true
+      # Its own folder of the secrets volume: the ingest and clickhouse users'
+      # SCRAM passwords.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: kafka
+    # Healthy once start-kafka.sh has made the topic, the users and the ACLs.
+    # The script exits with the broker, which stops cleanly on docker stop's
+    # TERM, so a running container has one.
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/kafka-ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+    ulimits:
+      nofile:
+        soft: 100000
+        hard: 100000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The kafka profile's one-shot setup: on every up, once ClickHouse and Kafka
+  # are healthy, kafka/kafka-setup.sh makes ClickHouse's Kafka table and its
+  # view into telemetry.events in a Memory database, then exits. ClickHouse
+  # forgets the tables when it stops, so after a restart nothing dials Kafka
+  # until kafka-setup runs again. Run with replay or remove-replay, as
+  # prototypes/README.md's replay drill runs it, it makes or removes a second
+  # consumer group's copy of the topic instead.
+  kafka-setup:
+    profiles: [kafka]
+    # ClickHouse's, which the profile pulls already, for its client and bash.
+    image: clickhouse/clickhouse-server:26.8.37.168@sha256:a56702852d7c8055a021a42a3a60f49daa49e9204a949ea033e51bb327948648
+    pull_policy: never
+    entrypoint: ["/bin/bash", "/kafka-setup.sh"]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      certs:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    # It dials clickhouse by its one-label name with kafka_setup's password.
+    dns_opt:
+      - ndots:1
+    dns_search: .
+    volumes:
+      - type: bind
+        source: ./prototypes/kafka/kafka-setup.sh
+        target: /kafka-setup.sh
+        read_only: true
+      - type: bind
+        source: ./prototypes/kafka/names.sh
+        target: /names.sh
+        read_only: true
+      # Its own folder of the secrets volume: copies of ClickHouse's
+      # kafka_setup password and Kafka's clickhouse password, and ClickHouse's
+      # CA's certificate.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: kafka-setup
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The ops metrics' local store, for a run with no Grafana Cloud account
+  # (README.md, "Ops metrics"): the ingest service, on the host, pushes its
+  # metrics to the OTLP receiver at
+  # http://127.0.0.1:9090/api/v1/otlp/v1/metrics, with no token, and the ops
+  # dashboards read them through grafana/provisioning/datasources/prometheus.yaml.
+  # It scrapes nothing.
+  prometheus:
+    profiles: [prometheus]
+    # 3.13 LTS, supported to 2027-07-31. The digest is the multi-arch index's.
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    pull_policy: never
+    # A command replaces the image's own arguments, so its two come first, then
+    # 30 days' retention, over the default 15, the OTLP receiver, which is off
+    # by default, CORS for Prometheus's own page alone, and a cap of 1 GiB on
+    # the stored blocks. The default origin, .*, lets any web page read
+    # Prometheus's answers and send the receiver a JSON or protobuf write.
+    # Prometheus anchors the pattern at both ends and sets
+    # Access-Control-Allow-Origin, which a browser needs before it lets a page
+    # read a response or send a preflighted request, only for an Origin it
+    # matches; its own page is same-origin, and Grafana's datasource is called
+    # from Grafana's server, so neither needs CORS. A simple request, such as a
+    # text/plain POST, still reaches it from any page, since no CORS setting
+    # stops one.
+    # The size cap counts in powers of 2, so 1GB is 1 GiB. To keep under it,
+    # Prometheus deletes the oldest blocks first; it counts the write-ahead log
+    # and the m-mapped head chunks too, but size retention never deletes them,
+    # so the cap doesn't bound them, and compaction can briefly take the disk
+    # past it. With both retentions set, whichever is reached first applies.
+    # Prometheus v3.13.5 marks both retention flags deprecated, in favor of the
+    # config file's storage.tsdb.retention fields, but still honors them;
+    # prototypes/prometheus/prometheus.yml stays the one line
+    # provisioning_test.go allows, so they stay flags.
+    # provisioning_test.go allows this one command and no other: an admin API,
+    # a lifecycle endpoint or a remote-write receiver stays off.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-otlp-receiver
+      - --web.cors.origin=http://127\.0\.0\.1:9090
+      - --storage.tsdb.retention.size=1GB
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - prometheus-data:/prometheus
+      - ./prototypes/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The Collector example (README.md, "The Collector example"): the contrib
+  # OpenTelemetry Collector between the ingest service, on the host, and the
+  # ClickHouse above. The service exports its ops metrics to the Collector's
+  # OTLP receiver at http://127.0.0.1:4318/v1/metrics with no token, as
+  # collector/ops-metrics.json names it, and the Collector writes them into
+  # ClickHouse's otel database as otel_writer, which may only insert;
+  # collector/config.yaml says how. Its profile starts ClickHouse, Grafana and
+  # the secrets service too; the clickhouse profile doesn't start it.
+  collector:
+    profiles: [collector]
+    # The contrib distribution, the one that ships the ClickHouse exporter. The
+    # digest is the multi-arch index's. The image is built from scratch, with
+    # no shell, runs as 10001:10001, and starts /otelcol-contrib with its own
+    # arguments, --config /etc/otelcol-contrib/config.yaml, so it sets no
+    # command and no entrypoint: the config bound at that path below replaces
+    # the image's own, which would listen on every port it exposes.
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    pull_policy: never
+    # Only for its secret and its CA, which it reads as it starts: with
+    # create_schema: false, the exporter opens no connection to ClickHouse
+    # until it first inserts, and retries an insert that fails, so the
+    # Collector starts while ClickHouse is still running its init scripts on a
+    # new volume.
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      certs:
+        condition: service_completed_successfully
+    # The exporter dials ClickHouse by its one-label service name, and keeps
+    # dialing while ClickHouse isn't on the network: stopped, refused its port,
+    # or removed by the clickhouse profile's down while this one runs. As for
+    # Grafana's, below, Docker's DNS then answers the name itself, with no
+    # address, rather than ask the host's resolver. Whatever that named would
+    # fail the certificate's check, and so get no password.
+    dns_opt:
+      - ndots:1
+    dns_search: .
+    ports:
+      # OTLP over HTTP, its receiver's one protocol; gRPC's 4317 stays closed.
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - ./prototypes/collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      # Its own folder of the secrets volume: otel_writer's password, which
+      # the config reads through ${file:/run/secrets/clickhouse}, and
+      # ClickHouse's CA's certificate.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: collector
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  grafana:
+    profiles: [postgres, clickhouse, prometheus, collector, kafka]
+    # OSS.
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    pull_policy: never
+    # grafana/sync-viewer.sh runs the image's entrypoint, /run.sh, and beside
+    # it, on every start, makes or updates viewer, the account people and the
+    # tests sign in as, with the password in its viewer file, through
+    # Grafana's API, signed in as admin. If ClickHouse's CA wasn't made yet, it
+    # then waits for it, and has Grafana read it. The image has no command, so
+    # its entrypoint starts the server, as it does without the sync.
+    entrypoint: ["/bin/sh", "/sync-viewer.sh", "/run.sh"]
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+      # For ClickHouse's CA, which Grafana reads as it starts. Not required,
+      # since the profiles that start no ClickHouse don't start certs either.
+      certs:
+        condition: service_completed_successfully
+        required: false
+    environment:
+      # Read only when Grafana creates its database, on its first start.
+      # Grafana reads this file, and the secret_key's below, itself, through
+      # $__file{}, as it loads its settings, so its environment holds only
+      # their paths, and it stops, before it makes its database, when either
+      # is missing; the image's __FILE settings, which its start script
+      # exports, would give it an empty value, and Grafana's default admin
+      # password. The $$ passes $__file{} through Compose.
+      GF_SECURITY_ADMIN_PASSWORD: $$__file{/run/secrets/admin}
+      # The key Grafana encrypts the secrets it stores with, the Grafana Cloud
+      # datasource's token among them, so a copy of the grafana-data volume
+      # alone doesn't yield them, as it would under Grafana's published default.
+      GF_SECURITY_SECRET_KEY: $$__file{/run/secrets/secret-key}
+      # Each prototype's datasource plugin that the image doesn't bundle, as
+      # Postgres's is bundled, pinned and scanned, comma-separated as
+      # plugin_id@version, installed before Grafana starts. Unsigned plugins
+      # stay refused, Grafana's default.
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.23.5
+      # Nothing else from grafana.com at start: no updates to the image's
+      # bundled plugins, no update checks, no usage reports.
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: "false"
+      # Grafana preinstalls these suggested apps by default, unpinned, from
+      # grafana.com. None is pinned or scanned, and no prototype uses them.
+      GF_PLUGINS_DISABLE_PLUGINS: grafana-lokiexplore-app,grafana-pyroscope-app,grafana-exploretraces-app,grafana-metricsdrilldown-app,grafana-advisor-app,grafana-pathfinder-app
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      # Nor later: no blog feed on the home page, no plugin-signing keys fetched
+      # once Grafana's database is 10 days old (signatures are checked with the
+      # key the image ships), no avatars fetched for a signed-in user.
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      # Every request but the health check, the sign-in page and static files
+      # needs a signed-in session, so nothing on the host that lacks a password
+      # can query a datasource. The sign-in page suggests viewer, the account
+      # to sign in as, Viewer like every user Grafana makes; admin's password
+      # stays in its container (README.md).
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_LOGIN_HINT: viewer
+      # A session ends after a day unused, and a week after its sign-in.
+      GF_AUTH_LOGIN_MAXIMUM_INACTIVE_LIFETIME_DURATION: 1d
+      GF_AUTH_LOGIN_MAXIMUM_LIFETIME_DURATION: 7d
+      # No way for admin, or a page that rides its session, to install a
+      # plugin, which runs in Grafana with its datasources' passwords, or to
+      # publish a dashboard or a snapshot, which anyone could then open with
+      # no sign-in.
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_PUBLIC_DASHBOARDS_ENABLED: "false"
+      GF_SNAPSHOTS_ENABLED: "false"
+      # Grafana answers only for localhost, apart from its health check and
+      # static files, and redirects a request that names another host. A page
+      # that rebinds its own name to 127.0.0.1 is same-origin with Grafana, and
+      # could otherwise try passwords at its sign-in; the ingest service
+      # refuses such a Host for the same reason.
+      GF_SERVER_DOMAIN: localhost
+      GF_SERVER_ENFORCE_DOMAIN: "true"
+      # No /metrics: it answered any Host, before the check above, and nothing
+      # scrapes it.
+      GF_METRICS_ENABLED: "false"
+      # Strict cookies: no request another site starts carries a signed-in
+      # session, so a link from another site opens Grafana's sign-in page.
+      # That load can still plant a redirect: Grafana
+      # v13.3.1's frontend saves a redirectTo parameter from any URL whose path
+      # isn't / into the tab's sessionStorage, before it checks sign-in, and
+      # follows it at that tab's next signed-in load, a reload, a typed URL, a
+      # bookmark or a sign-in (public/app/core/navigation/handleRedirectTo.ts,
+      # run by public/app/app.ts under the GA feature toggle
+      # useSessionStorageForRedirection, pkg/services/featuremgmt/registry.go).
+      # No 13.3.1 setting limits where a redirect may go. Turning the toggle
+      # off, which works only in camel case,
+      # GF_FEATURE_TOGGLES_useSessionStorageForRedirection, moves the redirect
+      # into a redirect_to cookie that POST /login returns at the next sign-in
+      # in any tab, and the server's check of it reads its path and fragment,
+      # not its query string (pkg/api/login.go): no fix, so the toggle stays
+      # on. The CSRF check: Grafana refuses any request but a HEAD, OPTIONS or
+      # TRACE, GET included, whose Origin names another host, signed in or not
+      # (pkg/middleware/csrf/csrf.go). It compares host names only, so a page
+      # on another port of localhost passes it. A browser sends no Origin on a
+      # GET navigation, a link, or a simple load, an image, so neither is
+      # checked, but a form's POST navigation carries its page's Origin, so
+      # it's refused.
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_SECURITY_CSRF_ALWAYS_CHECK: "true"
+      # Explore and the alert rule editor are the pages known to run a query
+      # their URL holds as they load, so a redirect to either, planted as above,
+      # would run SQL of another site's choosing as telemetry_grafana, through
+      # the signed-in session. Both are off, and the dashboards' own queries,
+      # through /api/ds/query, still run. README.md says which tabs to sign in
+      # and load Grafana in: that rule is the guard for any other such page.
+      # Explore runs the query in its URL
+      # (public/app/features/explore/state/explorePane.ts); off, /explore loads
+      # Grafana's feature-off page (public/app/routes/routes.tsx).
+      GF_EXPLORE_ENABLED: "false"
+      # The alert rule editor, at /alerting/new, reads queries, their SQL
+      # included, from its URL's defaults parameter, and sends them to
+      # /api/v1/eval as it loads, with no click (in public/app/features/alerting/:
+      # routes.tsx, unified/rule-editor/RuleEditor.tsx and formDefaults.ts,
+      # unified/components/rule-editor/query-and-alert-condition/QueryAndExpressionsStep.tsx
+      # and useAlertQueryRunner.tsx, and unified/state/AlertingQueryRunner.ts;
+      # public/app/features/plugins/components/restrictedGrafanaApis/alerting/alertRuleFormSchema.ts).
+      # No prototype uses alerting (grafana/provisioning/alerting/ provisions
+      # none), so it's off. Off, Grafana serves none of alerting's API
+      # (pkg/services/ngalert/ngalert.go), so /api/v1/eval answers 404, and
+      # each alerting page loads Grafana's feature-off page (routes.tsx, above).
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+    # Every datasource is provisioned whichever profile starts, so a panel can
+    # dial a store that isn't running, by its one-label service name. Docker's
+    # DNS would then ask the host's resolver, and whatever answered would get
+    # the datasource's user and password, ClickHouse's aside, which go only to
+    # a server that proves it's ClickHouse. With ndots set and no search domain,
+    # Docker's DNS answers such a name itself, with no address, and still
+    # resolves the running services' names and dotted names such as grafana.com.
+    dns_opt:
+      - ndots:1
+    dns_search: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./prototypes/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./prototypes/grafana/dashboards:/etc/grafana/dashboards:ro
+      # The sync the entrypoint above runs, bound as the secrets service binds
+      # its script.
+      - type: bind
+        source: ./prototypes/grafana/sync-viewer.sh
+        target: /sync-viewer.sh
+        read_only: true
+      # Its own folder of the secrets volume: its admin's password and its
+      # secret_key, viewer's password, the stores' grafana passwords and
+      # ClickHouse's otel_reader's, and ClickHouse's CA's certificate, which its
+      # datasources read through $__file{}, and the Grafana Cloud token, query
+      # URL and user, which only it sees.
+      - type: volume
+        source: secrets
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: grafana
+    healthcheck:
+      # A new container migrates its own database before its API answers, about
+      # 35 s on Docker Desktop, so `up --wait` waits for the API, not the
+      # process, and then for the marker sync-viewer.sh writes once viewer
+      # signs in, which it removes as the container starts. While admin or
+      # viewer is locked out, after five wrong passwords, the sync tries again
+      # every 10 s, so Grafana is healthy up to 5 minutes later, and `up --wait`
+      # may give up first.
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health && test -f /tmp/grafana-viewer-synced"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres-data:
+  clickhouse-data:
+  kafka-data:
+  prometheus-data:
+  grafana-data:
+  # The local passwords, Grafana's secret_key and the Grafana Cloud settings,
+  # one folder per service that reads them, with the certificates, and the
+  # CAs, in a folder no service but secrets and certs mounts. Made once, with
+  # `docker volume create <project>-secrets`, telemetry-secrets in a checkout
+  # in telemetry/ (README.md), and external, so no `down -v` deletes it,
+  # whatever the profile: it outlives the data volumes, and new ones are made
+  # with the same passwords. Compose fills in COMPOSE_PROJECT_NAME with the
+  # project's name: the checkout's folder's, unless the shell or a .env at the
+  # repository's root sets COMPOSE_PROJECT_NAME. So each checkout's project
+  # has a volume of its own.
+  secrets:
+    external: true
+    name: ${COMPOSE_PROJECT_NAME}-secrets

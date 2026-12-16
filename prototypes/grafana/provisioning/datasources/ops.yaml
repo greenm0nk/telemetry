@@ -1,0 +1,23 @@
+# Grafana Cloud's metrics, where the ingest service sends its ops metrics, as a
+# datasource of the local Grafana (prototypes/README.md, "Ops metrics"); the
+# dashboards in grafana/dashboards/ops offer it in their datasource variable,
+# beside the local Prometheus, prometheus.yaml. Grafana takes the query URL,
+# the user and the token from its folder of the secrets volume, each empty
+# until it's set, so none is in the repository or in any environment. The URL
+# and user aren't secret, so they're fields Grafana shows its viewers; the
+# token goes in secureJsonData, which it never shows. Grafana expands
+# variables in a file's contents, so make-secrets.sh's set refuses a value
+# holding a $; Grafana Cloud's hold none.
+apiVersion: 1
+
+datasources:
+  - name: Grafana Cloud metrics
+    type: prometheus
+    uid: grafana-cloud-prometheus
+    access: proxy
+    url: $__file{/run/secrets/grafana-cloud-url}
+    basicAuth: true
+    basicAuthUser: $__file{/run/secrets/grafana-cloud-user}
+    secureJsonData:
+      basicAuthPassword: $__file{/run/secrets/grafana-cloud-token}
+    editable: false

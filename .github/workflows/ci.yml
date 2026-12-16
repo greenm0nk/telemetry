@@ -1,0 +1,332 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, so new advisories against unchanged code still surface.
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  # A pull request's runs share a group and a new push cancels the old run.
+  # Pushes and scheduled runs each get their own group, so none is cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tests that need the Docker CLI, which the macos and windows jobs skip
+  # by their exact names: GitHub's macOS machines have no Docker, and its
+  # Windows ones only Windows containers and an older Compose than the
+  # prototypes need. The go job runs them. A new test that needs Docker, such
+  # as one that runs docker compose config, joins this list. internal/citest
+  # checks that each is a test that go test ./... compiles. Both jobs give go
+  # test 30 minutes a package, not its default 10: prototypes/secrets runs its
+  # shell scripts one by one, about 4 minutes on a Windows desktop.
+  DOCKER_TESTS: "^(TestCloudSettingRuleSeesWhatComposeReads|TestCollectorProfilesStartClickHouse|TestComposeKeepsEachSettingOptional|TestComposeNamesNoProject|TestComposeReadsNoTokenFromAVariable|TestComposeReadsNoVariableButTheProjectNameAndPostgresPort|TestComposeRulesSeeWhatComposeReads|TestComposeServicesFollowTheRules|TestFetcherNamesTheProjectAsComposeDoes|TestGoogleOverlayFollowsEveryRule|TestGrafanaReadsEachFileFromItsOwnSecrets|TestMakeSecretsMakesAFolderForEachService|TestOnlyGrafanaReadsTheCloudSettings|TestPasswordDialersKeepOneLabelNamesOffTheHostResolver|TestSecretsVolumeFollowsItsRules|TestServicesBindOnlyTheirOwnFolders|TestSharedGrafanaFollowsItsRules)$"
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    # A stalled download would otherwise hold a billed runner for GitHub's default limit.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Install golangci-lint
+        env:
+          VERSION: 2.15.0
+          SHA256: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+        run: |
+          name="golangci-lint-${VERSION}-linux-amd64"
+          curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/golangci/golangci-lint/releases/download/v${VERSION}/$name.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 "$name/golangci-lint"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Format check
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet ./...
+      # The act test runs only on request, but it must still compile and vet clean.
+      - name: Vet the citest-tagged tests
+        run: go vet -tags citest ./...
+      # The production build swaps in its own files, so it's vetted on its own.
+      - name: Vet the production build
+        run: go vet -tags production ./...
+      - name: Lint
+        run: golangci-lint run
+      - name: Lint the production build
+        run: golangci-lint run --build-tags production
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Test the production build
+        run: go test -race -tags production ./prototypes/ingest/
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: govulncheck
+        run: go tool govulncheck ./...
+      # OSV-Scanner still runs when govulncheck fails, so one report can't hide another.
+      - name: Install OSV-Scanner
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: 2.7.0
+          SHA256: 160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64"
+          echo "$SHA256  $RUNNER_TEMP/osv-scanner" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 "$RUNNER_TEMP/osv-scanner" "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # Go call analysis is off so every known-vulnerable version fails, called or not:
+      # by default OSV-Scanner passes when the code doesn't call the vulnerable function.
+      - name: OSV-Scanner
+        if: ${{ !cancelled() }}
+        run: osv-scanner scan source --no-call-analysis=go -L go.mod
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: gitleaks over the full git history
+        run: gitleaks git --redact --verbose .
+
+  # Runs QUICKSTART.md's commands on Linux as the page gives them: Go
+  # installed as its Linux line says, the hour files, the Postgres prototype,
+  # from its secrets volume to its stack tests, and the ops metrics on the
+  # local Prometheus. Left out: the ClickHouse week, the Collector example,
+  # Kafka and Google sign-in; internal/citest's not-run list says why.
+  # internal/citest checks both ways: it fails when a command
+  # on the page isn't run here or listed as left out, when this job runs a
+  # line that's neither the page's nor on its job-only list, and when this
+  # job, macos or windows, or any of their steps, has an if: or
+  # continue-on-error:.
+  linux-quickstart:
+    runs-on: ubuntu-latest
+    # The Postgres week took 3 to 12 minutes on Docker Desktop.
+    timeout-minutes: 40
+    env:
+      # So neither the runner's own Go nor one go downloads can stand in for
+      # the one installed here.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Go on Linux
+        env:
+          FILE: go1.27.5.linux-amd64.tar.gz
+          SHA256: 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$FILE" "https://go.dev/dl/$FILE"
+          echo "$SHA256  $RUNNER_TEMP/$FILE" | sha256sum --check --strict
+          sudo rm -rf /usr/local/go
+          sudo tar -C /usr/local -xzf "$RUNNER_TEMP/$FILE"
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: Check Go on Linux
+        env:
+          WANT: go version go1.27.5 linux/amd64
+        run: |
+          got="$(go version)"
+          echo "$got"
+          [ "$got" = "$WANT" ]
+      - name: Show the Docker versions
+        run: |
+          docker version
+          docker compose version
+      # The service runs in the background, as in a second terminal. The
+      # generator gives up on a service that isn't listening yet, so the step
+      # waits for the service's line first. go run passes no signal on, so the
+      # step stops the service as Ctrl+C would by signalling the program go run
+      # built, its child, and fails unless it stops cleanly. The trap shows the
+      # service's log however the step ends.
+      - name: Send the week to the hour files
+        run: |
+          trap 'cat "$RUNNER_TEMP/service.log"' EXIT
+          go run ./prototypes/cmd/ingest > "$RUNNER_TEMP/service.log" 2>&1 &
+          service=$!
+          until grep -q "ingest listening on the loopback interface" "$RUNNER_TEMP/service.log"; do
+            kill -0 "$service"
+            sleep 1
+          done
+          go run ./prototypes/cmd/generator -days 7
+          pkill -INT -P "$service"
+          wait "$service"
+          ls -l prototypes/data/events-*.ndjson
+      # The checkout's folder is the repository's name, telemetry, so the
+      # volume's name is the page's; with another, up stops, naming the volume
+      # it's missing. ClickHouse's image is for the stack tests' throwaway
+      # ClickHouse.
+      - name: Create the secrets volume and pull the images
+        run: |
+          docker volume create telemetry-secrets
+          docker pull grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+          docker pull postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+          docker pull clickhouse/clickhouse-server:26.8.37.168@sha256:a56702852d7c8055a021a42a3a60f49daa49e9204a949ea033e51bb327948648
+      # The page's step asks at a prompt, which CI can't answer, so this pipes
+      # it a new random password twice, masked though nothing prints it.
+      - name: Choose the viewer's password
+        run: |
+          viewer_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$viewer_password"
+          printf '%s\n%s\n' "$viewer_password" "$viewer_password" | bash prototypes/secrets/set-password.sh viewer
+      - name: Start the Postgres profile
+        run: docker compose --project-directory . -f prototypes/compose.yaml --profile postgres up --detach --wait
+      # As the hour files' step does, with the Postgres sink. The hour files'
+      # service has stopped, so port 8080 is free.
+      - name: Send the week to Postgres
+        run: |
+          trap 'cat "$RUNNER_TEMP/service.log"' EXIT
+          go run ./prototypes/cmd/postgres > "$RUNNER_TEMP/service.log" 2>&1 &
+          service=$!
+          until grep -q "ingest listening on the loopback interface" "$RUNNER_TEMP/service.log"; do
+            kill -0 "$service"
+            sleep 1
+          done
+          go run ./prototypes/cmd/generator -days 7
+          pkill -INT -P "$service"
+          wait "$service"
+      - name: Postgres stack tests
+        run: go test -tags postgresstack -count=1 -timeout 20m ./prototypes/postgres/
+      - name: Stop the Postgres profile and delete its data
+        run: docker compose --project-directory . -f prototypes/compose.yaml --profile postgres down -v
+      - name: Start the local Prometheus
+        run: |
+          docker pull prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+          docker compose --project-directory . -f prototypes/compose.yaml --profile prometheus up --detach --wait
+      # As the hour files' step does, with the ops metrics on. The Postgres
+      # service has stopped, so port 8080 is free. The service sends its
+      # metrics once more as it stops, so they're in Prometheus by the time
+      # wait returns, even if the week were over before the first export.
+      # promtool exits 0 for a query that finds nothing, so it's grep that fails
+      # the step.
+      - name: Send the week's ops metrics to Prometheus
+        run: |
+          trap 'cat "$RUNNER_TEMP/service.log"' EXIT
+          go run ./prototypes/cmd/ingest -ops-config prototypes/prometheus/ops-metrics.json > "$RUNNER_TEMP/service.log" 2>&1 &
+          service=$!
+          until grep -q "ingest listening on the loopback interface" "$RUNNER_TEMP/service.log"; do
+            kill -0 "$service"
+            sleep 1
+          done
+          go run ./prototypes/cmd/generator -days 7
+          pkill -INT -P "$service"
+          wait "$service"
+          docker compose --project-directory . -f prototypes/compose.yaml --profile prometheus exec -T prometheus promtool query instant http://127.0.0.1:9090 'ingest_state{job="telemetry-ingest"}' | grep ingest_state
+
+  # The quickstart's macOS install, the build and the tests on a Mac with
+  # Apple silicon. GitHub's macOS machines can't run Docker, so the tests that
+  # need it are skipped, by the names DOCKER_TESTS lists, and linux-quickstart
+  # runs the Docker steps, the same commands on every system. A named image,
+  # not macos-latest, so a new macOS arrives by a change here.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # macOS's own sha256sum reads the list to check from stdin only when
+      # it's named -.
+      - name: Install Go on macOS
+        env:
+          FILE: go1.27.5.darwin-arm64.pkg
+          SHA256: 43fef1a7f943c66f787a6faa68e63214c8b7005fe68545fc98316150dd1dc2f8
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$FILE" "https://go.dev/dl/$FILE"
+          echo "$SHA256  $RUNNER_TEMP/$FILE" | sha256sum --check --strict -
+          sudo installer -pkg "$RUNNER_TEMP/$FILE" -target /
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: Check Go on macOS
+        env:
+          WANT: go version go1.27.5 darwin/arm64
+        run: |
+          got="$(go version)"
+          echo "$got"
+          [ "$got" = "$WANT" ]
+      - name: Build on macOS
+        run: go build ./...
+      - name: Test on macOS without Docker
+        run: go test -race -timeout 30m -skip "$DOCKER_TESTS" ./...
+
+  # The quickstart's Windows install, the build and the tests, in Git Bash, as
+  # the page runs its commands. GitHub's Windows machines run only Windows
+  # containers, so the tests that need Docker are skipped, as on macOS.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Git Bash would rewrite msiexec's switches, such as /i, as paths. The
+      # installer puts Go in Program Files, and its change to PATH reaches only
+      # new sessions, so the step adds Go's folder for the steps after it.
+      - name: Install Go on Windows
+        env:
+          FILE: go1.27.5.windows-amd64.msi
+          SHA256: aa4ca18ae9a33bf7b2ef598cd761df627b8b20f1eca38b9e45ea57e65fd3d164
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/$FILE" "https://go.dev/dl/$FILE"
+          echo "$SHA256  $RUNNER_TEMP/$FILE" | sha256sum --check --strict
+          MSYS_NO_PATHCONV=1 msiexec /i "$(cygpath -w "$RUNNER_TEMP/$FILE")" /quiet /norestart
+          echo 'C:\Program Files\Go\bin' >> "$GITHUB_PATH"
+      - name: Check Go on Windows
+        env:
+          WANT: go version go1.27.5 windows/amd64
+        run: |
+          got="$(go version)"
+          echo "$got"
+          [ "$got" = "$WANT" ]
+      - name: Build on Windows
+        run: go build ./...
+      - name: Test on Windows without Docker
+        run: go test -race -timeout 30m -skip "$DOCKER_TESTS" ./...

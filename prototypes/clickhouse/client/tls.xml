@@ -1,0 +1,20 @@
+<!-- What every clickhouse client in ClickHouse's own container dials with, the
+     init scripts' and README.md's ch_admin: TLS, on the one port that speaks
+     the native protocol, trusting the local CA alone. compose.yaml binds it
+     read-only into the client's config.d. extendedVerification is what checks
+     that the certificate is for the host dialed, and disableProtocols leaves
+     TLS 1.2 and later. clickhouseconfig_test.go holds this file to these
+     settings. -->
+<config>
+    <secure>1</secure>
+    <port>9440</port>
+    <openSSL>
+        <client>
+            <caConfig>/run/secrets/ca.crt</caConfig>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>strict</verificationMode>
+            <extendedVerification>true</extendedVerification>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+        </client>
+    </openSSL>
+</config>

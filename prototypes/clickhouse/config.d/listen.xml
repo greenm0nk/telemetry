@@ -1,0 +1,10 @@
+<!-- Where the server listens unless a port says otherwise: inside its own
+     container only. compose.yaml binds this read-only over the image's
+     docker_related_config.xml, which listens on every address. That leaves the
+     HTTP port, which the image's entrypoint waits for, on the loopback, and
+     the port tls.xml opens, which names its own address, the one port other
+     containers and the host can reach. clickhouseconfig_test.go holds this
+     file to this setting. -->
+<clickhouse>
+    <listen_host>127.0.0.1</listen_host>
+</clickhouse>

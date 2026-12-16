@@ -1,0 +1,40 @@
+# The ClickHouse prototype's datasource: the grafana user, which may only read
+# the three scorecard views clickhouse/initdb/sql/03-scorecard.sql makes, run
+# by initdb/03-scorecard.sh, and the pipeline views sql/05-pipeline.sql makes,
+# over ClickHouse's native protocol, in TLS, inside the Compose network, as the
+# sink writes over it from the host. Grafana reads the password from its folder
+# of the secrets volume, where prototypes/secrets/make-secrets.sh copies it from
+# ClickHouse's, and the certificate of the CA it trusts, where make-certs.sh
+# copies that.
+apiVersion: 1
+
+datasources:
+  - name: ClickHouse
+    type: grafana-clickhouse-datasource
+    # The dashboards in grafana/dashboards/clickhouse and kafka name this uid.
+    uid: clickhouse
+    editable: false
+    jsonData:
+      host: clickhouse
+      port: 9440
+      protocol: native
+      # In TLS, checking that ClickHouse's certificate is for this host and
+      # from the CA below, the only one it trusts.
+      secure: true
+      tlsSkipVerify: false
+      tlsAuthWithCACert: true
+      username: grafana
+      defaultDatabase: telemetry
+      # The plugin's default, written out: clickhouse-go sends ClickHouse the
+      # time left before it, plus 5 s, as max_execution_time, which
+      # clickhouse/initdb/02-users.sh caps at this plus 5.
+      queryTimeout: "60"
+      # Below max_concurrent_queries_for_user, 10, which
+      # clickhouse/initdb/02-users.sh sets for grafana, so Grafana queues a
+      # query the pool has no connection for, where ClickHouse would refuse it
+      # (code 202): the plugin's default is 50.
+      maxOpenConns: "5"
+    secureJsonData:
+      password: $__file{/run/secrets/clickhouse}
+      # Empty under the profiles that don't start ClickHouse.
+      tlsCACert: $__file{/run/secrets/clickhouse-ca.crt}

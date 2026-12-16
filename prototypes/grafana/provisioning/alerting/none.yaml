@@ -1,0 +1,5 @@
+# Provisions no alerting. Grafana logs an error at start when the
+# provisioning folder compose.yaml mounts has no alerting/ folder, and it warns
+# about any file here that isn't .yaml, .yml or .json, so this keeps the
+# folder, and Grafana quiet.
+apiVersion: 1
