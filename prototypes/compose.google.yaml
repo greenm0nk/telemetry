@@ -1,0 +1,51 @@
+# Optional: Grafana's own Google sign-in, which lets one Google account in as
+# a Viewer. It changes only Grafana's environment. Use it with compose.yaml on
+# every command, up, restart, logs and down alike:
+# `docker compose --project-directory . -f prototypes/compose.yaml
+# -f prototypes/compose.google.yaml ...`; without it, Grafana is as before,
+# with Strict cookies. README.md, "Google sign-in", has the setup.
+#
+# The client id, its secret and the allowed email are files in Grafana's
+# folder of the secrets volume, which secrets/make-secrets.sh's set writes;
+# Grafana reads each through $__file{} (pkg/setting/expanders.go), and the $$
+# passes it through Compose. validate_id_token stays off, Grafana's default:
+# the id_token comes straight from Google's token endpoint over TLS, which
+# OpenID Connect Core 1.0, 3.1.3.7, item 6, and Google's OpenID Connect docs
+# accept in place of a signature check, and Grafana's check would test the
+# signature alone, not iss, aud or exp
+# (pkg/login/social/connectors/google_oauth.go).
+
+services:
+  grafana:
+    environment:
+      GF_AUTH_GOOGLE_ENABLED: "true"
+      GF_AUTH_GOOGLE_CLIENT_ID: $$__file{/run/secrets/google-client-id}
+      GF_AUTH_GOOGLE_CLIENT_SECRET: $$__file{/run/secrets/google-client-secret}
+      # A first sign-in creates its user only with sign-up allowed
+      # (user_sync.go); the role path and strict below refuse any other
+      # account before that.
+      GF_AUTH_GOOGLE_ALLOW_SIGN_UP: "true"
+      # Google's default, true, skips the role block, so the path and strict
+      # below would do nothing (conf/defaults.ini, google_oauth.go's UserInfo).
+      GF_AUTH_GOOGLE_SKIP_ORG_ROLE_SYNC: "false"
+      # Viewer for the one email. Grafana evaluates it on the id_token's
+      # payload, which holds email and email_verified with the email scope, and
+      # refuses an unverified email (google_oauth.go).
+      GF_AUTH_GOOGLE_ROLE_ATTRIBUTE_PATH: "email == '$$__file{/run/secrets/google-email}' && 'Viewer'"
+      # Refuses any token the path gives no role, as "IdP did not return a role
+      # attribute", before Grafana creates a user
+      # (pkg/services/authn/authnimpl/service.go).
+      GF_AUTH_GOOGLE_ROLE_ATTRIBUTE_STRICT: "true"
+      # What Google's ApprovalForce already asks for with refresh tokens, set
+      # so Google asks before every sign-in whichever of the two wins
+      # (google_oauth.go's AuthCodeURL, social_base.go).
+      GF_AUTH_GOOGLE_LOGIN_PROMPT: consent
+      # Grafana writes its oauth_state cookie with the session cookie's
+      # SameSite (pkg/middleware/cookies/cookies.go), and Google's return starts
+      # on google.com, so Strict drops it and every sign-in fails with "Missing
+      # saved oauth state" (pkg/services/authn/clients/oauth.go).
+      GF_SECURITY_COOKIE_SAMESITE: lax
+      # Grafana reads and writes the session cookie only by this name
+      # (pkg/services/authn/clients/session.go, authn.go), so once the overlay
+      # is off it never reads the Lax cookie a browser keeps.
+      GF_AUTH_LOGIN_COOKIE_NAME: grafana_session_google

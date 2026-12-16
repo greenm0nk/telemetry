@@ -1,0 +1,6 @@
+{
+  "endpoint": "https://otlp-gateway-prod-REGION.grafana.net/otlp/v1/metrics",
+  "instance_id": "INSTANCE_ID",
+  "token_file": "/ABSOLUTE/PATH/OUTSIDE/THE/REPOSITORY/grafana-metrics-write.token",
+  "interval": "60s"
+}

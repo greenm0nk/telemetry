@@ -1,0 +1,167 @@
+{
+  "uid": "telemetry-kafka-pipeline",
+  "title": "Kafka pipeline (Kafka comparison profile)",
+  "description": "How events reach telemetry.events, from the views in prototypes/clickhouse/initdb/sql/05-pipeline.sql (prototypes/README.md, \"The pipeline dashboard\"): each Kafka consumer's lag, last poll and errors, from ClickHouse's system.kafka_consumers; the time since ClickHouse last stored a row; copies of events waiting for a merge; the delay from the service taking an event to its row, stored_at minus ingested_at; rows stored a minute; and records sent to the dead letter queue. The delay, rows and dead letters are by the minute ClickHouse stored or refused them, over the time range; the rest is the state now.",
+  "tags": ["prototype", "kafka", "clickhouse"],
+  "editable": false,
+  "graphTooltip": 1,
+  "timezone": "browser",
+  "time": { "from": "now-30m", "to": "now" },
+  "refresh": "10s",
+  "schemaVersion": 41,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Consumers by partition",
+      "description": "A row for each partition assigned to each Kafka table's consumer: events_queue is ClickHouse's consumer of the topic, replay_queue a replay's. lag is the records the partition holds past the consumer group's last commit, from librdkafka's statistics, which come every 3 s, empty until they know it; it stays above 0 while ClickHouse reads a backlog. Once that's stored and committed, while events keep arriving, it swings between near 0, just after a commit, and about the records that arrive in a flush, 7.5 s, just before the next, since ClickHouse commits only at the end of each flush; it reads 0 once they stop. seconds_since_last_poll grows when the consumer stalls; errors counts the errors it keeps, which the panel below lists.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 7, "w": 16, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "seconds_since_last_poll" }, "properties": [{ "id": "unit", "value": "s" }] }
+        ]
+      },
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT table, topic, partition, lag, seconds_since_last_poll, last_commit, messages_read, commits,\n    rebalance_assignments, rebalance_revocations, errors\nFROM telemetry.pipeline_consumers\nORDER BY table, topic, partition"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Time since the last stored row",
+      "description": "How long ago ClickHouse last stored a row of telemetry.events, by its own clock, whichever path wrote it. It grows while the consumer is stalled or ClickHouse gets no events, and falls back once rows arrive.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 7, "w": 4, "x": 16, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT seconds_since_last_stored\nFROM telemetry.pipeline_freshness"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Duplicates waiting for a merge",
+      "description": "Rows of telemetry.events that are copies of another, which a merge will remove: the rows without FINAL less those with FINAL, which the scorecard reads, so it counts each event once meanwhile. At-least-once delivery makes them: a batch sent again, a restarted service, a redelivery.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 7, "w": 4, "x": 20, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "none", "graphMode": "none", "textMode": "value" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT duplicates\nFROM telemetry.pipeline_duplicates"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "End-to-end delay",
+      "description": "For the rows ClickHouse stored each minute, the delay from the service taking the event to its row, stored_at minus ingested_at, at the median, the 99th percentile and the most. ingested_at is the service's clock and stored_at ClickHouse's, so a gap between the two clocks shifts it.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "showPoints": "always", "spanNulls": false } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT minute AS time, delay_p50, delay_p99, delay_max\nFROM telemetry.pipeline_minutes\nWHERE minute >= $__fromTime_ms AND minute < $__toTime_ms\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Rows stored a minute",
+      "description": "The rows of telemetry.events ClickHouse stored each minute, copies included. A merge keeps the copy stored last, so the earlier copy's minute loses its row.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "custom": { "drawStyle": "line", "showPoints": "always", "spanNulls": false } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT minute AS time, rows\nFROM telemetry.pipeline_minutes\nWHERE minute >= $__fromTime_ms AND minute < $__toTime_ms\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Dead letters a minute",
+      "description": "Records a Kafka table couldn't read and sent to system.dead_letter_queue each minute, a series for each table: the poison records the service accepted but ClickHouse can't store. A replay reads each again, so it sends its own.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 15 },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "displayName": "${__field.labels.table}", "custom": { "drawStyle": "points" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "none" } },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "SELECT minute AS time, table, dead_letters\nFROM telemetry.pipeline_dead_letters\nWHERE minute >= $__fromTime_ms AND minute < $__toTime_ms\nORDER BY time, table"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Consumers' latest errors",
+      "description": "The errors each Kafka table's consumer keeps, its 10 latest at most, newest first: Kafka unreachable, a refused sign-in, an insert that failed.",
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 15 },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": { "showHeader": true },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "clickhouse" },
+          "pluginVersion": "4.23.5",
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT time, table, error\nFROM telemetry.pipeline_consumer_errors\nORDER BY time DESC"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+<!-- ClickHouse's dead letter queue, which compose.yaml binds read-only into
+     config.d: the kafka profile's Kafka table, with kafka_handle_error_mode
+     'dead_letter_queue', needs it, and sends there each record it can't read.
+     ClickHouse makes the table once something writes to it, or at
+     initdb/05-pipeline.sql's SYSTEM FLUSH LOGS.
+     provisioning_test.go holds this file to these settings. -->
+<clickhouse>
+    <dead_letter_queue>
+        <database>system</database>
+        <table>dead_letter_queue</table>
+        <partition_by>toYYYYMM(event_date)</partition_by>
+        <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </dead_letter_queue>
+</clickhouse>

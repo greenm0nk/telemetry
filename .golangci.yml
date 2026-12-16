@@ -1,0 +1,29 @@
+version: "2"
+
+run:
+  # Lint the tests that run only on request, behind these tags: the act test,
+  # the Postgres prototype's tests against its running stack, the ClickHouse
+  # prototype's integration test, the ops metrics' test against the local
+  # Prometheus, the Collector example's tests against its stack, the Kafka
+  # comparison profile's tests against its stack, and the Google sign-in
+  # overlay's tests against a throwaway stack.
+  build-tags:
+    - citest
+    - postgresstack
+    - chtest
+    - opsstack
+    - collectorstack
+    - kafkastack
+    - googlestack
+
+linters:
+  # Listed explicitly so a change to golangci-lint's standard set doesn't change the checks.
+  default: none
+  enable:
+    - errcheck
+    - gosec
+    - govet
+    - ineffassign
+    - revive
+    - staticcheck
+    - unused

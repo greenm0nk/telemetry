@@ -1,0 +1,634 @@
+{
+  "uid": "ingest-ops",
+  "title": "Ingest service: ops",
+  "description": "The ingest service's requests, state, process and sink writes, from the ops metrics it sends to the store that Data source picks.",
+  "tags": ["ops", "ingest"],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "time": { "from": "now-1h", "to": "now" },
+  "refresh": "10s",
+  "schemaVersion": 39,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "description": "The store the ingest service sends its ops metrics to in this run, as its -ops-config names it: the local Prometheus that compose.yaml's prometheus profile starts, or Grafana Cloud.",
+        "type": "datasource",
+        "query": "prometheus",
+        "regex": "",
+        "current": { "text": "Local Prometheus", "value": "local-prometheus" },
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "job",
+        "label": "Service",
+        "description": "The service.name the ingest service exports under: telemetry-ingest unless OTEL_SERVICE_NAME says otherwise.",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "label_values(ingest_state, job)",
+        "query": "label_values(ingest_state, job)",
+        "current": { "text": "telemetry-ingest", "value": "telemetry-ingest" },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "export_interval",
+        "label": "Export interval",
+        "description": "The seconds between the service's exports, as ingest.export.interval reports them, or the default when the time range holds none.",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "query_result(max(last_over_time(ingest_export_interval_seconds{job=\"$job\"}[$__range])) or vector(10))",
+        "query": "query_result(max(last_over_time(ingest_export_interval_seconds{job=\"$job\"}[$__range])) or vector(10))",
+        "regex": "/ ([\\d.]+) /",
+        "current": { "text": "10", "value": "10" },
+        "refresh": 2,
+        "sort": 0,
+        "includeAll": false,
+        "multi": false,
+        "hide": 2,
+        "skipUrlSync": true
+      },
+      {
+        "name": "style",
+        "label": "Style",
+        "type": "custom",
+        "query": "Lines : lines,Bars : bars,Points : points",
+        "current": { "text": "Lines", "value": "lines" },
+        "options": [
+          { "text": "Lines", "value": "lines", "selected": true },
+          { "text": "Bars", "value": "bars", "selected": false },
+          { "text": "Points", "value": "points", "selected": false }
+        ],
+        "multi": false,
+        "includeAll": false,
+        "allowCustomValue": false,
+        "hide": 0,
+        "skipUrlSync": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Request rate by status",
+      "description": "Requests answered a second, by HTTP status code.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 0 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "${__field.labels.http_response_status_code}" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum by (http_response_status_code) (histogram_count(rate(http_server_request_duration_seconds{job=\"$job\"}[$__rate_interval]))) or sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{job=\"$job\"}[$__rate_interval]))",
+          "interval": "${export_interval}s",
+          "legendFormat": "{{http_response_status_code}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Latency of POST /v1/events",
+      "description": "p50, p95 and p99 of the time to answer a batch, estimated from the histogram's buckets, so only as fine as they are. With the default, base-2 exponential buckets, there's no top bound, and each bucket is about 9% to 41% wider than the one below it, finer the narrower the spread of times. With explicit buckets, the ops config's \"histograms\": \"explicit\", the bounds are the semantic conventions': 5, 10, 25, 50, 75, 100, 250, 500 and 750 ms, then 1, 2.5, 5, 7.5 and 10 s, so a quantile over 10 s reads 10 s.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "p50" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [{ "id": "displayName", "value": "p95" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "C" },
+            "properties": [{ "id": "displayName", "value": "p99" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.5, sum(rate(http_server_request_duration_seconds{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval]))) or histogram_quantile(0.5, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval]))) or histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.99, sum(rate(http_server_request_duration_seconds{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval]))) or histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"$job\", http_route=\"/v1/events\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Error rate",
+      "description": "The share of requests answered with a 4xx, the client's to fix, and with a 5xx, the service's.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "4xx" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [{ "id": "displayName", "value": "5xx" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "((sum(histogram_count(rate(http_server_request_duration_seconds{job=\"$job\", http_response_status_code=~\"4..\"}[$__rate_interval]))) or vector(0)) / sum(histogram_count(rate(http_server_request_duration_seconds{job=\"$job\"}[$__rate_interval])))) or ((sum(rate(http_server_request_duration_seconds_count{job=\"$job\", http_response_status_code=~\"4..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "4xx"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "((sum(histogram_count(rate(http_server_request_duration_seconds{job=\"$job\", http_response_status_code=~\"5..\"}[$__rate_interval]))) or vector(0)) / sum(histogram_count(rate(http_server_request_duration_seconds{job=\"$job\"}[$__rate_interval])))) or ((sum(rate(http_server_request_duration_seconds_count{job=\"$job\", http_response_status_code=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "5xx"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Requests since the service started, by status",
+      "description": "The running count by HTTP status code, which shows a status the first time it's sent, as the panels above can't. For four export intervals after a restart, or longer over a long time range, it can also show the previous run's counts.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 5, "w": 24, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 }, "overrides": [] },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum by (http_response_status_code) (histogram_count(last_over_time(http_server_request_duration_seconds{job=\"$job\"}[$__rate_interval]))) or sum by (http_response_status_code) (last_over_time(http_server_request_duration_seconds_count{job=\"$job\"}[$__rate_interval]))",
+          "interval": "${export_interval}s",
+          "legendFormat": "{{http_response_status_code}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "state-timeline",
+      "title": "State",
+      "description": "The service's state at each export. Starting and stopping show only when an export falls within them. A stopped service's last state stays for four export intervals, or longer over a long time range, until Reporting shows it has stopped. After a restart, the previous run's last state can show until the first export. Over a long time range a short degraded spell may not show: narrow the range. A service.instance.id set in OTEL_RESOURCE_ATTRIBUTES can make it show a wrong state.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 4, "w": 16, "x": 0, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": { "text": "starting", "color": "blue", "index": 0 },
+                "2": { "text": "ready", "color": "green", "index": 1 },
+                "3": { "text": "degraded", "color": "orange", "index": 2 },
+                "4": { "text": "stopping", "color": "purple", "index": 3 },
+                "5": { "text": "failed", "color": "red", "index": 4 },
+                "6": { "text": "aborted", "color": "yellow", "index": 5 }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": { "mergeValues": true, "showValue": "auto" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "1 * max(last_over_time(ingest_state{job=\"$job\", state=\"starting\"}[$__rate_interval])) + 2 * max(last_over_time(ingest_state{job=\"$job\", state=\"ready\"}[$__rate_interval])) + 3 * max(last_over_time(ingest_state{job=\"$job\", state=\"degraded\"}[$__rate_interval])) + 4 * max(last_over_time(ingest_state{job=\"$job\", state=\"stopping\"}[$__rate_interval])) + 5 * max(last_over_time(ingest_state{job=\"$job\", state=\"failed\"}[$__rate_interval])) + 6 * max(last_over_time(ingest_state{job=\"$job\", state=\"aborted\"}[$__rate_interval]))",
+          "interval": "${export_interval}s",
+          "legendFormat": "state"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "state-timeline",
+      "title": "Reporting",
+      "description": "Whether the service is sending its state. It shows not reporting once none has arrived for four export intervals, 40 s by default, or longer over a long time range: the service has stopped, or can't reach the store.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 4, "w": 16, "x": 0, "y": 25 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": { "text": "reporting", "color": "green", "index": 0 },
+                "1": { "text": "not reporting", "color": "red", "index": 1 }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": { "mergeValues": true, "showValue": "auto" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "max(absent_over_time(ingest_state{job=\"$job\"}[$__rate_interval])) or vector(0)",
+          "interval": "${export_interval}s",
+          "legendFormat": "reporting"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Shutdown errors",
+      "description": "The errors the service's runs ended with over the dashboard's time range, by kind, from ingest_shutdown_errors_total: lost_requests when requests were still in flight as the shutdown's 10 s wait ran out, and their connections were closed, which can count a request answered in the wait's last half second; sink_close when the sink failed to close, whether or not a signal stopped the run; and other for any other error a run that a signal stopped returned, such as a sink's open the signal cut off. A run adds at most 1 to each kind, so a count is of runs, not of requests. The State panel shows a run a signal stopped as aborted whatever its shutdown returned, so a shutdown whose wait ran out with requests still in flight, and their connections closed, shows here. Each export before a run's last values reports each kind at 0, from the service's first export, and the last values, sent as the service stops, carry the run's counts, so this panel's sum of every export in the time range adds each run's counts once, a run that ends before its first periodic export included. A run whose last values aren't sent, after a second Ctrl+C, a kill or a last export that fails, adds nothing.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 21 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "min": 0 }, "overrides": [] },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum by (kind) (sum_over_time(ingest_shutdown_errors_total{job=\"$job\"}[$__range]))",
+          "legendFormat": "{{kind}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Availability",
+      "description": "The share of the time range's exports in which the service reported ready. Any other state counts as down, and so does a missing export. It goes by the latest run's export interval, so it's off while the range holds an older run at another.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 5, "w": 12, "x": 0, "y": 29 },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 1, "min": 0, "max": 1 }, "overrides": [] },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "clamp_max(max(sum_over_time(ingest_state{job=\"$job\", state=\"ready\"}[$__range])) / ($__range_s / $export_interval), 1) or vector(0)",
+          "legendFormat": "availability",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Restarts",
+      "description": "The runs that ended in the time range, from ingest_state: a run's last values report aborted when a signal stopped it, or failed when it ended without one, and this panel sums those reports over every export in the range. A killed run isn't counted, nor one whose last values weren't sent, after a second Ctrl+C or a last export that failed. A run whose serving failed counts twice if a periodic export came between the failure and its end.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 5, "w": 12, "x": 12, "y": 29 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "min": 0 }, "overrides": [] },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum(sum_over_time(ingest_state{job=\"$job\", state=~\"aborted|failed\"}[$__range]))",
+          "legendFormat": "restarts",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Memory",
+      "description": "The physical memory the service's process uses, from process.memory.usage: its resident set on Linux and macOS, its working set on Windows. Each export's value shows until the next, for up to four export intervals, or longer over a long time range.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 34 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "memory" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum(last_over_time(process_memory_usage_bytes{job=\"$job\"}[$__rate_interval]))",
+          "interval": "${export_interval}s",
+          "legendFormat": "memory"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "CPU",
+      "description": "The CPU time the service's process uses, user and system together, from process.cpu.time, as a share of one core: 35% is about a third of one core, and two busy cores read 200%. It isn't divided by the machine's cores.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 34 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "CPU" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum(rate(process_cpu_time_seconds_total{job=\"$job\"}[$__rate_interval]))",
+          "interval": "${export_interval}s",
+          "legendFormat": "CPU"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Write latency",
+      "description": "p50, p95 and p99 of the time each write of the service's sink took, failed writes included, from db.client.operation.duration, estimated from its buckets, as the request latency is. With explicit buckets the top bound is 10 s, so a quantile over 10 s reads 10 s. The ingest command, whose sink is the hour files, sends none, so this shows nothing for it.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 42 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "write p50" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "B" },
+            "properties": [{ "id": "displayName", "value": "write p95" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "C" },
+            "properties": [{ "id": "displayName", "value": "write p99" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.5, sum(rate(db_client_operation_duration_seconds{job=\"$job\"}[$__rate_interval]))) or histogram_quantile(0.5, sum by (le) (rate(db_client_operation_duration_seconds_bucket{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "write p50"
+        },
+        {
+          "refId": "B",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.95, sum(rate(db_client_operation_duration_seconds{job=\"$job\"}[$__rate_interval]))) or histogram_quantile(0.95, sum by (le) (rate(db_client_operation_duration_seconds_bucket{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "write p95"
+        },
+        {
+          "refId": "C",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "histogram_quantile(0.99, sum(rate(db_client_operation_duration_seconds{job=\"$job\"}[$__rate_interval]))) or histogram_quantile(0.99, sum by (le) (rate(db_client_operation_duration_seconds_bucket{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "write p99"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Failed writes since the service started",
+      "description": "The writes of the service's sink that failed since it started, from db.client.operation.duration's writes with an error.type: timeout, cancelled, panic or _OTHER. It's a running count, not a rate, so the first failures after a start show. It reads 0 while every write succeeds, and nothing while the sink sends no writes, as the ingest command's hour files don't. For up to four export intervals after a restart, or longer over a long time range, it can show the previous run's count.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 42 },
+      "transformations": [
+        { "id": "renameByRegex", "options": { "regex": "(.*)", "renamePattern": "$1 ${style:percentencode}" } }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": { "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byRegexp", "options": ".* bars$" },
+            "properties": [
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 30 },
+              { "id": "custom.axisSoftMin", "value": 0 },
+              { "id": "custom.barAlignment", "value": 1 },
+              { "id": "custom.barWidthFactor", "value": 0.5 }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": ".* points$" },
+            "properties": [{ "id": "custom.drawStyle", "value": "points" }]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [{ "id": "displayName", "value": "failed writes" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "(sum(histogram_count(last_over_time(db_client_operation_duration_seconds{job=\"$job\", error_type!=\"\"}[$__rate_interval]))) or 0 * sum(histogram_count(last_over_time(db_client_operation_duration_seconds{job=\"$job\"}[$__rate_interval])))) or (sum(last_over_time(db_client_operation_duration_seconds_count{job=\"$job\", error_type!=\"\"}[$__rate_interval])) or 0 * sum(last_over_time(db_client_operation_duration_seconds_count{job=\"$job\"}[$__rate_interval])))",
+          "interval": "${export_interval}s",
+          "legendFormat": "failed writes"
+        }
+      ]
+    }
+  ]
+}

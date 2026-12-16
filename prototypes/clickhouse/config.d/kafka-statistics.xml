@@ -1,0 +1,10 @@
+<!-- How often librdkafka reports each Kafka table's consumer's statistics,
+     which compose.yaml binds read-only into config.d. On the pinned image,
+     without it, system.kafka_consumers.rdkafka_stat stays empty, so the
+     pipeline dashboard shows no lag. clickhouseconfig_test.go holds this file
+     to this setting. -->
+<clickhouse>
+    <kafka>
+        <statistics_interval_ms>3000</statistics_interval_ms>
+    </kafka>
+</clickhouse>

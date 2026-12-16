@@ -1,0 +1,17 @@
+# The ops metrics' local store, compose.yaml's prometheus service, as a
+# datasource of the local Grafana (prototypes/README.md, "Ops metrics"): the
+# other store the ops dashboards in grafana/dashboards/ops offer in their
+# datasource variable, beside Grafana Cloud's, ops.yaml. Prometheus's API has
+# no sign-in, so the datasource holds no user, password or token.
+apiVersion: 1
+
+datasources:
+  - name: Local Prometheus
+    type: prometheus
+    uid: local-prometheus
+    access: proxy
+    # By its service name, on the Compose network: under a profile that
+    # doesn't start Prometheus, Docker's DNS answers it with no address, as
+    # compose.yaml's grafana service says.
+    url: http://prometheus:9090
+    editable: false

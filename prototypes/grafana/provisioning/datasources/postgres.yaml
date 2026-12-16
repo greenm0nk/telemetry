@@ -1,0 +1,23 @@
+# The Postgres prototype's scorecard views, read as telemetry_grafana: a role
+# that may read those views and nothing else (prototypes/postgres/initdb).
+# Grafana reads the password from its folder of the secrets volume, where
+# prototypes/secrets/make-secrets.sh copies it from Postgres's.
+apiVersion: 1
+
+datasources:
+  - name: Telemetry Postgres
+    # Fixed, so the dashboards can name it.
+    uid: telemetry-postgres
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: telemetry_grafana
+    jsonData:
+      database: telemetry
+      # Plaintext on the Compose network only; Postgres has no certificate here.
+      sslmode: disable
+      # Below telemetry_grafana's limit of 10 connections, which
+      # postgres/initdb/01-roles.sql sets: Grafana's default is 100.
+      maxOpenConns: 5
+    secureJsonData:
+      password: $__file{/run/secrets/postgres}
+    editable: false
